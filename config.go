@@ -1,57 +1,102 @@
 package xunlei
 
 import (
+	"cmp"
+	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 
 	"github.com/cnk3x/xunlei/pkg/flags"
-	"github.com/cnk3x/xunlei/pkg/lod"
+	"github.com/cnk3x/xunlei/pkg/log"
+	"github.com/cnk3x/xunlei/pkg/utils"
+	"github.com/cnk3x/xunlei/spk"
 )
 
 // Config 配置
 type Config struct {
-	Port              uint16         `flag:"dashboard_port,p"       env:"XL_DASHBOARD_PORT"                    usage:"网页访问的端口"`
-	Ip                net.IP         `flag:"dashboard_ip,i"         env:"XL_DASHBOARD_IP"                      usage:"网页访问绑定IP，默认绑定所有IP"`
-	DashboardUsername string         `flag:"dashboard_username,u"   env:"XL_DASHBOARD_USERNAME,XL_BA_USER"     usage:"网页访问的用户名"`
-	DashboardPassword string         `flag:"dashboard_password,k"   env:"XL_DASHBOARD_PASSWORD,XL_BA_PASSWORD" usage:"网页访问的密码"`
-	DirDownload       flags.PathList `flag:"dir_download"           env:"XL_DIR_DOWNLOAD"                      usage:"下载保存文件夹，可多次指定，需确保有权限访问"`
-	DirData           string         `flag:"dir_data"               env:"XL_DIR_DATA"                          usage:"程序数据保存文件夹，其下'.drive'文件夹中，存储了登录的账号，下载进度等信息"`
-	Uid               uint32         `flag:"uid"                    env:"XL_UID,UID"                           usage:"运行迅雷的用户ID"`
-	Gid               uint32         `flag:"gid"                    env:"XL_GID,GID"                           usage:"运行迅雷的用户组ID"`
-	PreventUpdate     bool           `flag:"prevent_update"         env:"XL_PREVENT_UPDATE" default:"true"     usage:"阻止更新"`
-	Chroot            string         `flag:"chroot,r"               env:"XL_CHROOT"                            usage:"CHROOT主目录, 指定该值则以chroot模式运行, 这用于在容器内隔离环境"`
-	Debug             bool           `flag:"debug"                  env:"XL_DEBUG"                             usage:"是否开启调试日志"`
+	Port uint16 //网页访问的端口
+	Ip   net.IP //网页访问绑定IP，默认绑定所有IP
+
+	DashboardUsername string //网页访问的用户名
+	DashboardPassword string //网页访问的密码
+
+	Root             string   //主目录
+	DirDownload      []string //下载保存文件夹，可多次指定，需确保有权限访问
+	DirData          string   //程序数据保存文件夹，其下'.drive'文件夹中，存储了登录的账号，下载进度等信息
+	Uid              int      //运行迅雷的用户ID
+	Gid              int      //运行迅雷的用户组ID
+	PreventUpdate    bool     //阻止更新
+	SpkUrl           string   //下载链接
+	SpkForceDownload bool     //是否强制下载
+
+	LauncherLogFile string //迅雷启动器日志文件
+
+	Debug bool   //是否开启调试日志
+	Log   string //日志等级 [debug,info/information,warn/warning,error/err]
+
+	chroot string //过期暂留
 }
 
-func ConfigDefault() (cfg Config) {
-	cfg.SetDefault()
-	return
-}
+// 默认配置端口2345，下载保存文件夹 /xunlei/downloads, 数据文件夹 /xunlei/data
+func ConfigBind(cfg *Config) (err error) {
+	cfg.Log = "info"
 
-// SetDefault 默认配置端口2345，下载保存文件夹 /xunlei/downloads, 数据文件夹 /xunlei/data
-func (cfg *Config) SetDefault() {
-	cfg.Port = lod.Select(cfg.Port, 2345)
-	cfg.Chroot = lod.Select(cfg.Chroot, "/")
-	cfg.DirData = lod.Select(cfg.DirData, "/xunlei/data")
-	cfg.DirDownload = cfg.DirDownload.IfNil("/xunlei/downloads")
-}
+	flags.Var(&cfg.Port, "dashboard_port", "", "网页访问的端口", "XL_DASHBOARD_PORT", "XL_PORT")
+	flags.Var(&cfg.Ip, "dashboard_ip", "", "网页访问绑定IP，默认绑定所有IP", "XL_DASHBOARD_IP", "XL_IP")
 
-func (cfg *Config) Validate() (err error) {
-	cfg.SetDefault()
+	flags.Var(&cfg.DashboardUsername, "dashboard_username", "", "网页访问的用户名", "XL_DASHBOARD_USERNAME", "XL_BA_USER")
+	flags.Var(&cfg.DashboardPassword, "dashboard_password", "", "网页访问的密码", "XL_DASHBOARD_PASSWORD", "XL_BA_PASSWORD")
 
-	cfg.DirDownload = cfg.DirDownload.Abs()
+	flags.Var(&cfg.DirDownload, "dir_download", "d", "下载保存文件夹，可多次指定，需确保有权限访问", "XL_DIR_DOWNLOAD")
+	flags.Var(&cfg.DirData, "dir_data", "D", "程序数据保存文件夹，其下'.drive'文件夹中，存储了登录的账号，下载进度等信息", "XL_DIR_DATA")
+	flags.Var(&cfg.Uid, "uid", "u", "运行迅雷的用户ID", "XL_UID", "UID")
+	flags.Var(&cfg.Gid, "gid", "g", "运行迅雷的用户组ID", "XL_GID", "GID")
+	flags.Var(&cfg.PreventUpdate, "prevent_update", "", "阻止更新", "XL_PREVENT_UPDATE")
+	flags.Var(&cfg.Root, "root", "r", "主目录", "XL_ROOT", "XL_CHROOT")
+	flags.Var(&cfg.SpkUrl, "spk", "", "SPK 下载链接", "XL_SPK")
+	flags.Var(&cfg.SpkForceDownload, "spk_force_download", "F", "强制下载", "XL_SPK_FORCE_DOWNLOAD")
+	flags.Var(&cfg.LauncherLogFile, "launcher_log_file", "", "迅雷启动器日志文件", "XL_LAUNCHER_LOG_FILE")
+	flags.Var(&cfg.Debug, "debug", "", "调试模式,调试模式下，失败也不会自动退出,在此模式行，日志等级自动调整为`debug`", "XL_DEBUG")
+	flags.Var(&cfg.Log, "log", "", "日志等级, 可选 debug,info/information,warn/warning,error/err", "XL_LOG")
+	flags.Var(&cfg.chroot, "chroot", "", "已过期 **请使用 --root/-r 替代**")
 
-	if cfg.DirData != "" {
-		if cfg.DirData, err = filepath.Abs(cfg.DirData); err != nil {
-			return
-		}
+	if err = flags.Parse(); err != nil {
+		return
 	}
 
-	if cfg.Chroot != "" {
-		if cfg.Chroot, err = filepath.Abs(cfg.Chroot); err != nil {
-			return
-		}
+	log.ForDefault(utils.Iif(cfg.Debug, "debug", cfg.Log), false)
+
+	cfg.Port = cmp.Or(cfg.Port, 2345)
+	cfg.SpkUrl = cmp.Or(cfg.SpkUrl, spk.DownloadUrl)
+
+	if cfg.Root, err = filepath.Abs(cmp.Or(cfg.Root, cfg.chroot, "xunlei")); err != nil {
+		slog.Error("无法获取绝对路径", "root", cfg.Root, "err", err)
+		return
 	}
 
+	cfg.DirData = cmp.Or(cfg.DirData, filepath.Join(cfg.Root, "data"))
+	if cfg.DirData, err = filepath.Abs(cfg.DirData); err != nil {
+		return
+	}
+
+	var dirDownloads []string
+	for _, dir := range cfg.DirDownload {
+		for d := range strings.SplitSeq(dir, ":") {
+			if d = strings.TrimSpace(d); d != "" {
+				dirDownloads = append(dirDownloads, d)
+			}
+		}
+	}
+	cfg.DirDownload = dirDownloads
+
+	if len(cfg.DirDownload) == 0 {
+		cfg.DirDownload = utils.Array(filepath.Join(cfg.Root, "downloads"))
+	}
+
+	if cfg.DirDownload, err = utils.Replace(cfg.DirDownload, filepath.Abs); err != nil {
+		slog.Error("无法获取绝对路径", "dir_download", cfg.DirDownload, "err", err)
+		return
+	}
 	return
 }

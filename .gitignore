@@ -5,8 +5,11 @@ local/
 .idea/
 
 bin/
-rootfs/
+/rootfs/
 home.repo
 
 testdata/
-*.Dockerfile
+test_data/
+/amd64/
+artifacts/
+/lib
